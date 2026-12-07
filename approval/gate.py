@@ -1717,14 +1717,14 @@ def check_browser_exec_guard(script: Callable[[], str]) -> dict:
         return _approved()
     # _presence() clears every flag where nobody can answer (cron, -q, an api_server turn with no approval
     # client, webhooks, a turn Hermes started). Same rule as execute_code: an interactive CLI or a local
-    # viewer's own turn is not asked per script.
+    # viewer's own turn is not asked per script unless approvals.ask_in_local_turns.browser_exec is on.
     approval_callback, is_cli, is_gateway, is_ask = _presence()
     is_ask = is_ask and not _api_turn_unwatched()
     if (denied := _stranded_api_child_denial()) is not None:
         return denied
     if _is_unattended_turn_approval_context():
         return _unattended_code_decision(_unattended_turn_ctx(), "browser_exec", _BROWSER_EXEC_DESCRIPTION)
-    if (not is_gateway and not is_ask) or _is_local_viewer_turn():
+    if _local_turn_skips("browser_exec", is_gateway=is_gateway, is_ask=is_ask):
         return _approved()
     return _whole_script_decision(
         _BROWSER_EXEC_GATE, "browser_exec", _BROWSER_EXEC_DESCRIPTION, script(), approval_mode == "smart",

@@ -1634,7 +1634,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # Who may answer a chat approval/slash confirm/clarify: ["*"] any admitted member; [] requester + admins (+ ids).
         "approvers": ["*"],
         "approvers_only": False,  # opt-in: exec approvals need a listed approver/admin, never just the requester (peer bot)
-        "ask_in_local_turns": {"execute_code": False},  # opt-in: a local viewer's own turn gets whole-script approval too
+        "ask_in_local_turns": {"execute_code": False, "browser_exec": False},  # opt-in: a local viewer's own turn gets whole-script approval too
         # /reload mcp confirms before rebuilding the MCP tool set (it invalidates the prompt cache). "Always Approve" → false.
         "mcp_reload_confirm": True,
         # /clear, /new, /reset, /undo confirm before discarding state (Approve Once / Always Approve / Cancel via
