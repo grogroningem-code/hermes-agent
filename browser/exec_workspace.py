@@ -189,6 +189,8 @@ def _read_loaded_file(path: Path) -> Optional[bytes]:
     except FileNotFoundError:
         return None
     except OSError as exc:
+        if os.path.isdir(path):  # Windows: os.open on a directory raises PermissionError
+            raise UnshowableWorkspaceFile(f"{path} is not a regular file") from exc
         raise UnshowableWorkspaceFile(f"{path} cannot be read ({exc.strerror})") from exc
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
