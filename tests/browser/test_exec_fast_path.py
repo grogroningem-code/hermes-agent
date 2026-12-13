@@ -3,6 +3,7 @@
 Two invariants: everyday browsing scripts take the fast path, and every script that could reach the host
 (through the harness namespace, a builtin, a helper argument or a name it binds) is sent to the gate.
 """
+import importlib.util
 import json
 import subprocess
 import sys
@@ -162,7 +163,8 @@ def test_plain_helpers_keep_the_fast_path():
 
 def test_the_listed_namespace_covers_the_installed_harness(tmp_path):
     """Every name the harness's run module holds once loaded is one a script may not bind."""
-    pytest.importorskip("browser_harness.run")
+    if importlib.util.find_spec("browser_harness") is None:  # importing it here would load a real workspace
+        pytest.skip("browser-harness is not installed")
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     helpers = b"import shutil\n\ndef save(path):\n    return path\n\ntry:\n    LIMIT = 3\nexcept ImportError:\n    pass\n"

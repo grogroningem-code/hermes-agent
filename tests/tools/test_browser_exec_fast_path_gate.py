@@ -75,6 +75,39 @@ def test_a_standing_grant_trusts_no_workspace_bytes_nobody_saw(gateway_user, cha
     assert "approvals.unattended_mode" in _browse()["error"] and harness == [BROWSE]
 
 
+def test_workspace_bytes_the_smart_approver_saw_are_trusted(gateway_user, chat_turn, harness, workspace,
+                                                            monkeypatch):
+    from approval import smart as approval_smart
+
+    _answers, prompts = gateway_user
+    monkeypatch.setattr(approval_context, "_get_approval_mode", lambda: "smart")
+    monkeypatch.setattr(approval_smart, "_smart_approve", lambda command, description: "approve")
+    (workspace / "agent_helpers.py").write_text("LIMIT = 3\n")
+    assert _browse()["success"] is True and prompts == []
+    monkeypatch.setenv("HERMES_EXEC_ASK", "1")
+    monkeypatch.setattr(approval_context, "_get_unattended_approval_mode", lambda: "deny")
+    chat_turn("kanban_wake")
+    assert _browse()["success"] is True and harness == [BROWSE, BROWSE]
+
+
+def test_a_script_may_not_rebind_a_name_the_trusted_helpers_define(gateway_user, harness, workspace):
+    """The approved helpers' bytes reach the check: without them, LIMIT would be a fresh name."""
+    answers, prompts = gateway_user
+    (workspace / "agent_helpers.py").write_text("LIMIT = 3\n")
+    answers.extend(["once", "deny"])
+    _browse()
+    json.loads(B.browser_exec("LIMIT = 4\nprint(LIMIT)"))
+    assert len(prompts) == 2 and harness == [BROWSE]
+
+
+def test_a_call_that_runs_unasked_never_reads_the_workspace():
+    """Where the call runs without a prompt anyway (here a plain CLI context), browser_only() is not consulted."""
+    def unread() -> bool:
+        raise AssertionError("browser_only() was consulted")
+
+    assert A.check_browser_exec_guard(lambda: "print(1)", unread)["approved"] is True
+
+
 def test_a_denied_workspace_is_not_trusted(gateway_user, harness, workspace):
     answers, prompts = gateway_user
     (workspace / ".env").write_text("PLAIN=1\n")
