@@ -1595,6 +1595,9 @@ def check_execute_code_guard(code: str, env_type: str, has_host_access: bool = F
 
     # (-q clears the presence flags, but its unattended context resolves first anyway.)
     approval_callback, is_cli, is_gateway, is_ask = _presence()
+    # A canonical API turn no client watches (a plain request) settles from unattended_mode now, like browser_exec,
+    # instead of parking a prompt nobody sees until the approval timeout.
+    is_ask = is_ask and not _api_turn_unwatched()
     # Nobody can approve arbitrary code in -q / cron / unattended sessions.
     # Every active context is consulted; any deny blocks (#156677). An unattended platform
     # whose ask bridge _presence kept is not consulted: a client on this session (/v1/runs)

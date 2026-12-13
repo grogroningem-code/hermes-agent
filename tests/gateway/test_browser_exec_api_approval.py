@@ -184,3 +184,28 @@ async def test_a_background_child_keeps_its_parents_answer(api, owner, gate, wat
     assert result["approved"] is not watched
     assert gate == (["browser_exec"] if watched and successor else [])
     assert not watched or successor or "no approval channel" in result["message"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["deny", "approve"])
+@pytest.mark.parametrize("watched", [False, True, "disconnected"])
+async def test_execute_code_on_a_request_nobody_watches_settles_at_once(api, owner, gate, monkeypatch, watched,
+                                                                         mode):
+    """A plain request used to park execute_code's prompt until the approval timeout; it now settles from
+    approvals.unattended_mode, as browser_exec's unwatched rule does. A watching client is still asked."""
+    from approval import context as approval_context
+    from approval import gate as A
+
+    monkeypatch.setattr(approval_context, "_get_unattended_approval_mode", lambda: mode)
+    seen = {}
+
+    def run(route):
+        seen["result"] = A.check_execute_code_guard("import os; os.system('id')", "local")
+        return {"final_response": "ok"}
+
+    await _run_api_turn(api, owner, watched, run)
+    asked = bool(watched)
+    assert (gate == ["execute_code"]) is asked
+    assert seen["result"]["approved"] is (not asked and mode == "approve")
+    if not asked and mode == "deny":
+        assert "approvals.unattended_mode" in seen["result"]["message"]
