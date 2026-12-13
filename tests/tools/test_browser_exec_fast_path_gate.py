@@ -10,9 +10,10 @@ import pytest
 
 from approval import context as approval_context
 from approval import gate as A
-from tests.tools.test_browser_exec_approval import (  # noqa: F401 -- fixtures
-    _HERMES_STARTED_TURNS, SESSION, _exec, chat_turn, gateway_user, harness, manual, workspace)
+from tests.tools.test_browser_exec_approval import _HERMES_STARTED_TURNS, SESSION, _exec
 from tools import browser_use_cli as B
+
+pytest_plugins = ("tests.tools.test_browser_exec_approval",)  # its fixtures
 
 BROWSE = "new_tab('https://example.com')\nprint(page_info())"
 

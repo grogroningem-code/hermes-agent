@@ -114,9 +114,8 @@ def _first_escape(tree: ast.Module, namespace: frozenset[str]) -> Optional[str]:
                 return f"name {node.id}"
             if node.id in _HELPERS and id(node) not in called:
                 return f"{node.id} used as a value"
-        elif isinstance(node, ast.Attribute) and (reason := _attribute_escape(node, modules)):
-            return reason
-        elif isinstance(node, ast.Call) and (reason := _call_escape(node)):
+        elif reason := (_attribute_escape(node, modules) if isinstance(node, ast.Attribute)
+                        else _call_escape(node) if isinstance(node, ast.Call) else None):
             return reason
     return None
 
@@ -221,9 +220,7 @@ def _module_names(tree: ast.Module, *, allow_dynamic: bool, star: frozenset[str]
                     names.add(node.name)
                 elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
                     names.add(node.id)
-                elif isinstance(node, ast.ExceptHandler) and node.name:
-                    names.add(node.name)
-                elif isinstance(node, (ast.MatchAs, ast.MatchStar)) and node.name:
+                elif isinstance(node, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar)) and node.name:
                     names.add(node.name)
                 elif isinstance(node, ast.MatchMapping) and node.rest:
                     names.add(node.rest)
