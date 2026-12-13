@@ -10,7 +10,8 @@ import textwrap
 
 import pytest
 
-from browser.exec_fast_path import _harness_names, _workspace_helper_names, harness_only_reason
+from browser.exec_fast_path import harness_only_reason
+from browser.exec_fast_path_names import _harness_names, _workspace_helper_names
 
 BROWSING = [
     'new_tab("https://example.com")\nwait_for_load()\nprint(page_info())',
@@ -134,6 +135,7 @@ def test_workspace_helpers_join_the_namespace_a_script_may_not_shadow():
     b"import os\ndef _setup(x: (helper_run := os.system)):\n    pass\n",
     b"import json\njson.dumps = print\n",
     b"import os\n@print\ndef f():\n    pass\n",
+    b"import os\nCOPY = {**os.environ}\n",
 ])
 def test_helpers_that_define_names_out_of_sight_send_every_script_to_the_gate(helpers):
     assert _workspace_helper_names(helpers) is None
