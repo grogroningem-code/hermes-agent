@@ -226,16 +226,18 @@ def _harness_bindings() -> Optional[dict[str, set]]:
     return _module_names(run, star=exported)
 
 
-def _bind(names: dict[str, set], node: ast.AST, alias: Optional[ast.alias] = None) -> None:
-    """Record a binding: an absolute import as ("import", module) or ("from", module, name), anything else as None."""
+def _bind(names: dict[str, set], name: str, key: Optional[tuple[str, ...]] = None) -> None:
+    """Record how ``name`` is bound: an absolute import as ("import", module) or ("from", module, name), anything
+    else as None."""
+    names.setdefault(name, set()).add(key)
+
+
+def _bind_import(names: dict[str, set], node: ast.Import | ast.ImportFrom, alias: ast.alias) -> None:
     if isinstance(node, ast.Import):
         module = alias.name if alias.asname else alias.name.split(".")[0]
-        names.setdefault(alias.asname or module, set()).add(("import", module))
-    elif isinstance(node, ast.ImportFrom):
-        key = None if node.level else ("from", node.module, alias.name)
-        names.setdefault(alias.asname or alias.name, set()).add(key)
+        _bind(names, alias.asname or module, ("import", module))
     else:
-        names.setdefault(node if isinstance(node, str) else node.name, set()).add(None)
+        _bind(names, alias.asname or alias.name, None if node.level else ("from", node.module or "", alias.name))
 
 
 def _workspace_helper_names(source: bytes) -> Optional[dict[str, set]]:
@@ -258,7 +260,7 @@ def _plain_statements(body: list[ast.stmt], names: dict[str, set]) -> bool:
             if any(alias.name == "*" for alias in statement.names):
                 return False
             for alias in statement.names:
-                _bind(names, statement, alias)
+                _bind_import(names, statement, alias)
         elif isinstance(statement, ast.FunctionDef):
             args = statement.args
             evaluated = [*args.defaults, *args.kw_defaults, statement.returns,
@@ -267,14 +269,15 @@ def _plain_statements(body: list[ast.stmt], names: dict[str, set]) -> bool:
             if (statement.decorator_list or getattr(statement, "type_params", None)
                     or not all(_inert(node) for node in evaluated if node is not None)):
                 return False
-            _bind(names, statement)
+            _bind(names, statement.name)
         elif isinstance(statement, (ast.Assign, ast.AnnAssign)):
             targets = statement.targets if isinstance(statement, ast.Assign) else [statement.target]
-            if not all(isinstance(target, ast.Name) for target in targets) or not _inert(statement.value) or (
+            bound = [target.id for target in targets if isinstance(target, ast.Name)]
+            if len(bound) != len(targets) or not _inert(statement.value) or (
                     isinstance(statement, ast.AnnAssign) and not _inert(statement.annotation)):
                 return False
-            for target in targets:
-                _bind(names, target.id)
+            for name in bound:
+                _bind(names, name)
         elif isinstance(statement, ast.Try):
             for handler in statement.handlers:
                 if handler.type is not None and not _inert(handler.type):
@@ -324,7 +327,7 @@ def _module_names(tree: ast.Module, *, star: Optional[dict[str, set]] = None) ->
         for statement in body:
             for node in _module_level_nodes(statement):
                 if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-                    _bind(names, node)
+                    _bind(names, node.name)
                 elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
                     _bind(names, node.id)
                 elif isinstance(node, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar)) and node.name:
@@ -334,7 +337,7 @@ def _module_names(tree: ast.Module, *, star: Optional[dict[str, set]] = None) ->
                 elif isinstance(node, (ast.Import, ast.ImportFrom)):
                     for alias in node.names:
                         if alias.name != "*":
-                            _bind(names, node, alias)
+                            _bind_import(names, node, alias)
                         elif not star:
                             return False
                         else:
