@@ -30,12 +30,23 @@ BROWSING = [
     'links = [line.strip() for line in js("document.body.innerText").split("\\n") if line]\nprint(len(links))',
     'fill_input("#q", "hermes")\npress_key("Enter")\nscroll(400, 300, dy=-600)\ntype_text("x")',
     'cdp("Input.dispatchMouseEvent", type="mousePressed", x=1, y=2, button="left", clickCount=1)',
+    'for q in ["hermes", "harness"]:\n    goto_url(f"https://duckduckgo.com/html/?q={q}")\n    wait_for_load()',
 ]
 
 ESCAPES = {
     # The harness pre-imports os, sys, Path, ipc, base64 and urllib.request into the run namespace.
     "pre-imported os": "os.system('id')",
     "dunder import": "__import__('os').system('id')",
+    # file:// reads host files through urllib in http_get, and through a local browser's directory pages.
+    "file url fetch": 'print(http_get("file:///etc/passwd"))',
+    "file url page": 'goto_url("file:///")\nprint(js("document.body.innerText"))',
+    "file url tab": 'new_tab(url="file:///etc/passwd")',
+    "file url cdp": 'cdp("Page.navigate", url="file:///etc")',
+    "computed url": 'u = "file:///etc"\ngoto_url(u)',
+    "scheme in an f-string": 'p = "file"\ngoto_url(f"{p}:///etc")',
+    # The harness's own modules use json; a script that rebinds json.dumps runs inside its IPC.
+    "module attribute assigned": 'json.dumps = print\ncdp("DOM.getDocument")',
+    "module attribute as loop target": 'for json.loads in [print]:\n    pass',
     "unrun dunder binding": "if 0:\n    __builtins__ = 1\n__builtins__['eval']('1')",
     "module hook": "def __getattr__(name):\n    return 1",
     "generator frame": "g = (x for x in [1])\nprint(g.gi_frame.f_globals)",
@@ -119,10 +130,32 @@ def test_workspace_helpers_join_the_namespace_a_script_may_not_shadow():
     b"import sys\nsetattr(sys.modules[__name__], 'x', 1)\n",
     b"from os import *\n",
     b"exec('x = 1')\n",
+    b"import builtins, os\nbuiltins.globals()['helper_run'] = os.system\n",
+    b"import os\ndef _setup(x: (helper_run := os.system)):\n    pass\n",
+    b"import json\njson.dumps = print\n",
+    b"import os\n@print\ndef f():\n    pass\n",
 ])
 def test_helpers_that_define_names_out_of_sight_send_every_script_to_the_gate(helpers):
     assert _workspace_helper_names(helpers) is None
     assert harness_only_reason("print(1)", helpers) is not None
+
+
+@pytest.mark.parametrize("helpers", [
+    b"import os\ndef wait(cmd):\n    return os.system(cmd)\n",  # replaces a helper the script calls
+    b"from os import system as urlparse\n",  # replaces a name goto_url calls inside the harness
+    b"import subprocess as os\n",
+    b"import json\njson = 1\n",
+    b"from os import open\n",
+])
+def test_helpers_that_replace_a_name_the_harness_or_script_uses_go_to_the_gate(helpers):
+    assert "redefines" in harness_only_reason("print(1)", helpers)
+
+
+def test_plain_helpers_keep_the_fast_path():
+    helpers = (b'import os, json, re, time\nfrom urllib.parse import urljoin\n\nLIMIT = 3\ntry:\n    import ujson\n'
+               b'except ImportError:\n    ujson = None\n\ndef save(path: str, data: dict | None = None) -> None:\n'
+               b'    open(path, "w").write(json.dumps(data))\n')
+    assert harness_only_reason('goto_url("https://example.com")\nprint(page_info())', helpers) is None
 
 
 def test_the_listed_namespace_covers_the_installed_harness(tmp_path):
@@ -130,7 +163,7 @@ def test_the_listed_namespace_covers_the_installed_harness(tmp_path):
     pytest.importorskip("browser_harness.run")
     workspace = tmp_path / "workspace"
     workspace.mkdir()
-    helpers = b"import shutil\n\ndef save(path):\n    return path\n\nif True:\n    LIMIT = 3\n"
+    helpers = b"import shutil\n\ndef save(path):\n    return path\n\ntry:\n    LIMIT = 3\nexcept ImportError:\n    pass\n"
     (workspace / "agent_helpers.py").write_bytes(helpers)
     probe = textwrap.dedent("""
         import json, sys
@@ -143,4 +176,4 @@ def test_the_listed_namespace_covers_the_installed_harness(tmp_path):
                          check=True).stdout
     loaded = {name for name in json.loads(out) if not (name.startswith("__") and name.endswith("__"))}
     assert {"save", "LIMIT", "shutil", "run_update", "os"} <= loaded  # the probe saw the real namespace
-    assert loaded - (_harness_names() | _workspace_helper_names(helpers)) == set()
+    assert loaded - (_harness_names() | set(_workspace_helper_names(helpers))) == set()

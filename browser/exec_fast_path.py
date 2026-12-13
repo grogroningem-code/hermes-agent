@@ -8,7 +8,12 @@ anything this check cannot read, takes the approval gate. It is an allowlist and
 
 A name the script binds is checked too: ``if 0: eval = 1`` binds ``eval`` without running, so a later
 ``eval(...)`` would reach the builtin. A script may therefore bind no name the namespace or the builtins
-already hold.
+already hold, and assign no attribute (``json.dumps = hook`` would run inside the harness's own IPC). A URL
+must be written out as an http(s) address: ``file://`` opens host files in ``http_get`` and in the browser.
+
+An approved ``agent_helpers.py`` is held to a plain module level (imports, undecorated functions, constants),
+so every public name it defines can be listed, and may redefine no name the harness or Python uses (the
+harness copies its names over its own helpers' globals) unless it imports the very same thing (``import os``).
 """
 from __future__ import annotations
 
@@ -59,9 +64,8 @@ _BANNED_NODES = (ast.ClassDef, ast.Global, ast.Nonlocal, ast.With, ast.AsyncWith
                  ast.AsyncFor, ast.Yield, ast.YieldFrom, ast.Delete, ast.Match,
                  *filter(None, [getattr(ast, "TypeAlias", None)]))  # `type X = ...` is Python 3.12+
 _MAX_CODE_CHARS = 64 * 1024
-# A module that can define names this check cannot list: its namespace is unknown.
-_DYNAMIC_NAMES = frozenset({"globals", "vars", "locals", "setattr", "getattr", "exec", "eval", "compile"})
-_DYNAMIC_ATTRS = frozenset({"modules", "f_globals", "f_locals", "currentframe"})
+# Helpers whose first argument (or url=) is a URL; cdp's is its url= parameter.
+_URL_HELPERS = frozenset({"goto_url", "new_tab", "http_get"})
 
 
 def harness_only_reason(code: str, workspace_helpers: Optional[bytes]) -> Optional[str]:
@@ -73,14 +77,21 @@ def harness_only_reason(code: str, workspace_helpers: Optional[bytes]) -> Option
         tree = ast.parse(code)
     except (SyntaxError, ValueError, RecursionError, MemoryError):
         return "cannot be parsed"
-    namespace = _harness_names()
-    if namespace is None:
+    harness = _harness_bindings()
+    if harness is None:
         return "the harness namespace cannot be listed"
+    namespace = frozenset(harness)
     if workspace_helpers is not None:
         helpers = _workspace_helper_names(workspace_helpers)
         if helpers is None:
-            return "agent_helpers.py can define names this check cannot list"
-        namespace = namespace | helpers
+            return "agent_helpers.py does more at import than define functions, import modules and set constants"
+        roots = {name.split(".")[0] for name in _MODULE_ATTRS}
+        used = namespace | set(dir(builtins)) | _HELPERS | _BUILTINS | roots
+        # Rebinding a name to the import the harness made of it (or, for a module root, the module) changes nothing.
+        if clash := sorted(name for name, keys in helpers.items() if name in used and (
+                None in keys or keys != harness.get(name, {("import", name)} if name in roots else set()))):
+            return f"agent_helpers.py redefines {clash[0]}, which the harness or the script uses"
+        namespace = namespace | frozenset(helpers)
     try:
         return _first_escape(tree, namespace)
     except RecursionError:
@@ -121,6 +132,8 @@ def _first_escape(tree: ast.Module, namespace: frozenset[str]) -> Optional[str]:
 
 
 def _attribute_escape(node: ast.Attribute, modules: set[str]) -> Optional[str]:
+    if not isinstance(node.ctx, ast.Load):
+        return f"assigns .{node.attr}"
     if node.attr.startswith("_"):
         return f"attribute {node.attr}"
     dotted = _dotted(node.value)
@@ -142,7 +155,29 @@ def _call_escape(node: ast.Call) -> Optional[str]:
             return "cdp method"
     if name == "capture_screenshot" and (node.args or any(keyword.arg == "path" for keyword in node.keywords)):
         return "screenshot path"
+    url = next((keyword.value for keyword in node.keywords if keyword.arg == "url"), None)
+    if name in _URL_HELPERS and node.args:
+        url = node.args[0]
+    if (name in _URL_HELPERS or name == "cdp") and url is not None and not _http_literal(url):
+        return "a URL not written out as an http(s) address"
     return None
+
+
+def _http_literal(node: ast.expr) -> bool:
+    """The expression is a str that starts with a literal http:// or https:// (an f-string or a concatenation
+    may compute the rest), or is ``about:blank``."""
+    if isinstance(node, ast.Constant) and node.value == "about:blank":
+        return True
+    head = node
+    while isinstance(head, (ast.JoinedStr, ast.BinOp)):
+        if isinstance(head, ast.JoinedStr):
+            head = head.values[0] if head.values else None
+        elif isinstance(head.op, ast.Add):
+            head = head.left
+        else:
+            return False
+    return (isinstance(head, ast.Constant) and isinstance(head.value, str)
+            and head.value.lower().startswith(("http://", "https://")))
 
 
 def _dotted(node: ast.expr) -> Optional[str]:
@@ -170,10 +205,15 @@ def _bound_names(tree: ast.Module) -> set[str]:
     return names
 
 
-@functools.cache
 def _harness_names() -> Optional[frozenset[str]]:
+    bindings = _harness_bindings()
+    return None if bindings is None else frozenset(bindings)
+
+
+@functools.cache
+def _harness_bindings() -> Optional[dict[str, set]]:
     """The module-level names of the harness ``run`` namespace (``run.py`` plus the ``helpers`` it star-imports), read
-    from the installed package's source; None when it cannot be found or read."""
+    from the installed package's source, each with how it is bound (see ``_bind``); None when it cannot be read."""
     spec = importlib.util.find_spec("browser_harness")
     if spec is None or not spec.submodule_search_locations:
         return None
@@ -182,73 +222,138 @@ def _harness_names() -> Optional[frozenset[str]]:
         run, helpers = (ast.parse((package / name).read_text(encoding="utf-8")) for name in ("run.py", "helpers.py"))
     except (OSError, SyntaxError, ValueError):
         return None
-    exported = {name for name in _module_names(helpers, allow_dynamic=True) or () if not name.startswith("_")}
-    names = _module_names(run, allow_dynamic=True, star=exported)
-    return None if names is None else frozenset(names)
+    exported = {name: keys for name, keys in (_module_names(helpers) or {}).items() if not name.startswith("_")}
+    return _module_names(run, star=exported)
 
 
-def _workspace_helper_names(source: bytes) -> Optional[frozenset[str]]:
-    """The public names ``agent_helpers.py`` puts into the harness namespace; None when it can define names this
-    check cannot list."""
+def _bind(names: dict[str, set], node: ast.AST, alias: Optional[ast.alias] = None) -> None:
+    """Record a binding: an absolute import as ("import", module) or ("from", module, name), anything else as None."""
+    if isinstance(node, ast.Import):
+        module = alias.name if alias.asname else alias.name.split(".")[0]
+        names.setdefault(alias.asname or module, set()).add(("import", module))
+    elif isinstance(node, ast.ImportFrom):
+        key = None if node.level else ("from", node.module, alias.name)
+        names.setdefault(alias.asname or alias.name, set()).add(key)
+    else:
+        names.setdefault(node if isinstance(node, str) else node.name, set()).add(None)
+
+
+def _workspace_helper_names(source: bytes) -> Optional[dict[str, set]]:
+    """The public names ``agent_helpers.py`` puts into the harness namespace, each with how it is bound; None unless
+    its module level is plain, so that nothing runs at import but imports and the names it binds are all listed.
+    Its function bodies run only when called, and a script cannot call them: they are unknown names to it, and
+    they may not replace a name the harness calls."""
     try:
         tree = ast.parse(importlib.util.decode_source(source))
+        names: dict[str, set] = {}
+        plain = _plain_statements(tree.body, names)
     except (SyntaxError, ValueError, UnicodeDecodeError, LookupError, RecursionError, MemoryError):
         return None
-    names = _module_names(tree, allow_dynamic=False)
-    return None if names is None else frozenset(name for name in names if not name.startswith("_"))
+    return {name: keys for name, keys in names.items() if not name.startswith("_")} if plain else None
 
 
-def _module_names(tree: ast.Module, *, allow_dynamic: bool, star: frozenset[str] | set[str] = frozenset()
-                  ) -> Optional[set[str]]:
-    """The names a module defines at module level (over-approximated: every binding outside function and class
-    bodies, plus ``global`` declarations). None when ``allow_dynamic`` is off and the module can define names by
-    other means (``globals()``, ``setattr``, ``sys.modules``, a dunder, ``exec``), or for a ``*`` import that is not
-    ``star``."""
-    names: set[str] = set()
+def _plain_statements(body: list[ast.stmt], names: dict[str, set]) -> bool:
+    for statement in body:
+        if isinstance(statement, (ast.Import, ast.ImportFrom)):
+            if any(alias.name == "*" for alias in statement.names):
+                return False
+            for alias in statement.names:
+                _bind(names, statement, alias)
+        elif isinstance(statement, ast.FunctionDef):
+            args = statement.args
+            evaluated = [*args.defaults, *args.kw_defaults, statement.returns,
+                         *(arg.annotation for arg in [*args.posonlyargs, *args.args, *args.kwonlyargs,
+                                                      *filter(None, (args.vararg, args.kwarg))])]
+            if (statement.decorator_list or getattr(statement, "type_params", None)
+                    or not all(_inert(node) for node in evaluated if node is not None)):
+                return False
+            _bind(names, statement)
+        elif isinstance(statement, (ast.Assign, ast.AnnAssign)):
+            targets = statement.targets if isinstance(statement, ast.Assign) else [statement.target]
+            if not all(isinstance(target, ast.Name) for target in targets) or not _inert(statement.value) or (
+                    isinstance(statement, ast.AnnAssign) and not _inert(statement.annotation)):
+                return False
+            for target in targets:
+                _bind(names, target.id)
+        elif isinstance(statement, ast.Try):
+            for handler in statement.handlers:
+                if handler.type is not None and not _inert(handler.type):
+                    return False
+                if handler.name:
+                    _bind(names, handler.name)
+                if not _plain_statements(handler.body, names):
+                    return False
+            if not all(_plain_statements(part, names)
+                       for part in (statement.body, statement.orelse, statement.finalbody)):
+                return False
+        elif not (isinstance(statement, ast.Pass)
+                  or (isinstance(statement, ast.Expr) and isinstance(statement.value, ast.Constant))):
+            return False
+    return True
+
+
+def _inert(node: Optional[ast.expr]) -> bool:
+    """Evaluating ``node`` runs no code of its own: a literal, a name, a dotted name, a subscript (``list[str]``)
+    or a ``|`` of those."""
+    if node is None or isinstance(node, (ast.Constant, ast.Name)):
+        return True
+    if isinstance(node, ast.Attribute):
+        return not node.attr.startswith("_") and _inert(node.value)
+    if isinstance(node, ast.Subscript):
+        return _inert(node.value) and _inert(node.slice)
+    if isinstance(node, (ast.Tuple, ast.List, ast.Set)):
+        return all(_inert(element) for element in node.elts)
+    if isinstance(node, ast.Dict):
+        return all(_inert(part) for part in [*node.keys, *node.values])
+    if isinstance(node, ast.UnaryOp):
+        return isinstance(node.op, ast.USub) and isinstance(node.operand, ast.Constant)
+    return isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr) and _inert(node.left) and _inert(node.right)
+
+
+def _module_names(tree: ast.Module, *, star: Optional[dict[str, set]] = None) -> Optional[dict[str, set]]:
+    """The names a module defines at module level, each with how it is bound (over-approximated: every binding
+    outside function and class bodies, plus ``global`` declarations); None for a ``*`` import that is not ``star``.
+    Used on the installed harness's own source, which the namespace test checks against the loaded module."""
+    names: dict[str, set] = {}
     for node in ast.walk(tree):
         if isinstance(node, ast.Global):
-            names.update(node.names)
-        elif not allow_dynamic and (
-                (isinstance(node, ast.Name) and (node.id in _DYNAMIC_NAMES or node.id.startswith("__")))
-                or (isinstance(node, ast.Attribute) and (node.attr in _DYNAMIC_ATTRS or node.attr.startswith("__")))):
-            return None
+            for name in node.names:
+                _bind(names, name)
 
     def visit(body: list[ast.stmt]) -> bool:
         for statement in body:
             for node in _module_level_nodes(statement):
                 if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-                    names.add(node.name)
+                    _bind(names, node)
                 elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
-                    names.add(node.id)
+                    _bind(names, node.id)
                 elif isinstance(node, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar)) and node.name:
-                    names.add(node.name)
+                    _bind(names, node.name)
                 elif isinstance(node, ast.MatchMapping) and node.rest:
-                    names.add(node.rest)
+                    _bind(names, node.rest)
                 elif isinstance(node, (ast.Import, ast.ImportFrom)):
                     for alias in node.names:
-                        if alias.name == "*":
-                            if not star:
-                                return False
-                            names.update(star)
+                        if alias.name != "*":
+                            _bind(names, node, alias)
+                        elif not star:
+                            return False
                         else:
-                            names.add(alias.asname or alias.name.split(".")[0])
+                            for name, keys in star.items():
+                                names.setdefault(name, set()).update(keys)
         return True
 
     return names if visit(tree.body) else None
 
 
 def _module_level_nodes(statement: ast.stmt):
-    """``statement`` and the nodes under it that run at module level: not the bodies of functions, lambdas and
-    classes (their own names still count)."""
+    """``statement`` and the nodes under it that run at module level: everything but the bodies of functions,
+    lambdas and classes (their decorators, defaults, annotations and bases run there)."""
     stack: list[ast.AST] = [statement]
     while stack:
         node = stack.pop()
         yield node
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
-            stack.extend([*node.decorator_list, *node.args.defaults, *filter(None, node.args.kw_defaults)]
-                         if not isinstance(node, ast.Lambda) else [*node.args.defaults,
-                                                                     *filter(None, node.args.kw_defaults)])
-        elif isinstance(node, ast.ClassDef):
-            stack.extend([*node.decorator_list, *node.bases, *node.keywords])
-        else:
-            stack.extend(ast.iter_child_nodes(node))
+        skip = "body" if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)) else None
+        for field, value in ast.iter_fields(node):
+            if field != skip:
+                stack.extend(child for child in (value if isinstance(value, list) else [value])
+                             if isinstance(child, ast.AST))
