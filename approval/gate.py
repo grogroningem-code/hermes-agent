@@ -1680,6 +1680,36 @@ def _stranded_api_child_denial() -> dict | None:
     return stranded_denial(session_key, True, "code", "browser_exec", _BROWSER_EXEC_DESCRIPTION)
 
 
+_BROWSER_WORKSPACE_GRANT = "browser_exec workspace "
+
+
+def _browser_workspace_grant(digests: dict[str, Optional[str]]) -> Optional[tuple[str, str]]:
+    """``(session grant key, grant)`` for these workspace files, None when none is present or no session holds it."""
+    session_key = get_current_session_key(default="")  # never the shared "default" key
+    if not session_key or all(digest is None for digest in digests.values()):
+        return None
+    joined = ";".join(f"{name}={digest}" for name, digest in sorted(digests.items()))
+    return session_key, _BROWSER_WORKSPACE_GRANT + hashlib.sha256(joined.encode()).hexdigest()
+
+
+def browser_exec_workspace_trusted(digests: dict[str, Optional[str]]) -> bool:
+    """Whether a browser-only script may load these workspace files unasked: none is present, or a person or the
+    smart approver approved exactly these bytes earlier in this session (:func:`trust_browser_exec_workspace`)."""
+    if all(digest is None for digest in digests.values()):
+        return True
+    if (grant := _browser_workspace_grant(digests)) is None:
+        return False
+    session_key, key = grant
+    with _lock:
+        return key in _session_approved.get(_session_grant_key(session_key), set())
+
+
+def trust_browser_exec_workspace(digests: dict[str, Optional[str]]) -> None:
+    """Record that these workspace files were shown and approved in this session; cleared with its other grants."""
+    if (grant := _browser_workspace_grant(digests)) is not None:
+        approve_session(*grant)
+
+
 def _api_turn_unwatched() -> bool:
     """A canonical API turn no client watches (its TurnRunner notifier answers nothing). A background child keeps
     what its lease recorded at dispatch: its parent's client stops watching when that turn ends."""
@@ -1691,7 +1721,7 @@ def _api_turn_unwatched() -> bool:
     return lease is None or not lease.had_client
 
 
-def check_browser_exec_guard(script: Callable[[], str]) -> dict:
+def check_browser_exec_guard(script: Callable[[], str], browser_only: Callable[[], bool] = lambda: False) -> dict:
     """Approve a browser_exec script before the harness runs it (#157913). ``script()`` builds the
     text to assess and show (the code plus what the harness loads with it); it is called only where a
     person answers for this session (asked, or covered by a grant they gave), and may raise to refuse
@@ -1706,6 +1736,10 @@ def check_browser_exec_guard(script: Callable[[], str]) -> dict:
     started by itself in a chat (a Kanban wake, a process or delegation result) is decided by
     ``approvals.unattended_mode`` as execute_code is: it is no scheduled run, and running unasked there
     would let a result turn run what its wake turn was refused.
+
+    ``browser_only()`` is consulted only where the call would be asked or refused: True when the script only
+    drives the browser (``browser/exec_fast_path.py``) and the workspace files it loads are none, or ones approved
+    in this session, so it runs as on main, with no card and no approver call.
     """
     approval_mode = approval_context._get_approval_mode()
     if _yolo_active() or approval_mode == "off":
@@ -1715,12 +1749,16 @@ def check_browser_exec_guard(script: Callable[[], str]) -> dict:
     # viewer's own turn is not asked per script.
     approval_callback, is_cli, is_gateway, is_ask = _presence()
     is_ask = is_ask and not _api_turn_unwatched()
-    if (denied := _stranded_api_child_denial()) is not None:
-        return denied
-    if _is_unattended_turn_approval_context():
-        return _unattended_code_decision(_unattended_turn_ctx(), "browser_exec", _BROWSER_EXEC_DESCRIPTION)
-    if (not is_gateway and not is_ask) or _is_local_viewer_turn():
+    stranded = _stranded_api_child_denial()
+    hermes_started = stranded is None and _is_unattended_turn_approval_context()
+    if stranded is None and not hermes_started and ((not is_gateway and not is_ask) or _is_local_viewer_turn()):
         return _approved()
+    if browser_only():
+        return _approved()
+    if stranded is not None:
+        return stranded
+    if hermes_started:
+        return _unattended_code_decision(_unattended_turn_ctx(), "browser_exec", _BROWSER_EXEC_DESCRIPTION)
     return _whole_script_decision(
         _BROWSER_EXEC_GATE, "browser_exec", _BROWSER_EXEC_DESCRIPTION, script(), approval_mode == "smart",
         approval_callback=approval_callback, is_cli=is_cli, is_gateway=is_gateway, is_ask=is_ask)

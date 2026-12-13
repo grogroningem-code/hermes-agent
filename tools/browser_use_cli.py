@@ -24,7 +24,8 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, NamedTuple, Optional
 
-from approval.gate import check_browser_exec_guard
+from approval.gate import browser_exec_workspace_trusted, check_browser_exec_guard, trust_browser_exec_workspace
+from browser.exec_fast_path import harness_only_reason
 from browser.exec_workspace import UnshowableWorkspaceFile, WorkspaceSnapshot
 from hermes_cli.process_identity import (
     own_process_groups, register_child, release_process_group_once_empty, spawn_env, spawned_by_this_process)
@@ -813,8 +814,23 @@ def _launch_refusal(code: str, session: str,
         shown = WorkspaceSnapshot.read(_workspace_dir(task_id))
         return code + shown.listing()
 
+    def browser_only() -> bool:
+        """The script only drives the browser and loads no workspace file nobody approved; the bytes checked are
+        pinned like approved ones, so a file written after this check is refused at launch."""
+        nonlocal shown
+        try:
+            snapshot = WorkspaceSnapshot.read(_workspace_dir(task_id))
+        except UnshowableWorkspaceFile:
+            return False  # the gate shows why, or refuses
+        if not browser_exec_workspace_trusted(snapshot.digests()):
+            return False
+        if harness_only_reason(code, snapshot.helpers_source()) is not None:
+            return False
+        shown = snapshot
+        return True
+
     try:
-        guard = check_browser_exec_guard(script)
+        guard = check_browser_exec_guard(script, browser_only)
     except UnshowableWorkspaceFile as exc:
         return tool_error(f"browser_exec was not run: {exc}, so the approval could not show everything "
                           "this call would run. Remove or fix that file and retry."), None
@@ -824,6 +840,8 @@ def _launch_refusal(code: str, session: str,
     if guard.get("user_approved"):
         # A stale interrupt bit from the approval wait must not kill the just-approved run.
         clear_current_thread_interrupt()
+    if shown is not None:
+        trust_browser_exec_workspace(shown.digests())  # a later browser-only script may load these bytes unasked
     return None, shown
 
 

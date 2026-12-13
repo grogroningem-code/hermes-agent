@@ -73,6 +73,10 @@ class WorkspaceSnapshot:
         """The workspace files, as the harness will read them, for the approval to show."""
         return "".join(file.listing() for file in self.files)
 
+    def helpers_source(self) -> Optional[bytes]:
+        """The bytes of ``agent_helpers.py`` as read, None when absent."""
+        return next(file.raw for file in self.files if file.path.name == "agent_helpers.py")
+
     def digests(self) -> dict[str, Optional[str]]:
         """The sha256 of each file's approved bytes by file name (None when absent): the harness launcher checks
         the bytes the harness reads against them (``browser/harness_launcher.py``)."""
