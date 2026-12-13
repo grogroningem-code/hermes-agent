@@ -36,6 +36,8 @@ ESCAPES = {
     # The harness pre-imports os, sys, Path, ipc, base64 and urllib.request into the run namespace.
     "pre-imported os": "os.system('id')",
     "dunder import": "__import__('os').system('id')",
+    "unrun dunder binding": "if 0:\n    __builtins__ = 1\n__builtins__['eval']('1')",
+    "module hook": "def __getattr__(name):\n    return 1",
     "generator frame": "g = (x for x in [1])\nprint(g.gi_frame.f_globals)",
     "format walks attributes": "g = (x for x in [1])\nprint('{0.gi_frame}'.format(g))",
     "format_map": "print('{a}'.format_map({'a': 1}))",

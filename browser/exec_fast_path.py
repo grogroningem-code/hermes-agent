@@ -100,6 +100,8 @@ def _first_escape(tree: ast.Module, namespace: frozenset[str]) -> Optional[str]:
     bound = _bound_names(tree)
     if shadowing := sorted(bound & (namespace | set(dir(builtins)))):
         return f"binds {shadowing[0]}, a name the harness or Python already defines"
+    if dunder := sorted(name for name in bound if name.startswith("__")):
+        return f"binds {dunder[0]}"  # a module hook such as __getattr__ that host code calls later
     known = _HELPERS | _BUILTINS | {name.split(".")[0] for name in modules} | bound
     called = {id(node.func) for node in ast.walk(tree) if isinstance(node, ast.Call)}
     for node in ast.walk(tree):
