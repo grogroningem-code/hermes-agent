@@ -60,6 +60,21 @@ def test_workspace_files_are_asked_once_then_trusted_while_unchanged(gateway_use
     assert len(prompts) == 3
 
 
+@pytest.mark.parametrize("origin", _HERMES_STARTED_TURNS)
+def test_a_standing_grant_trusts_no_workspace_bytes_nobody_saw(gateway_user, chat_turn, harness, workspace,
+                                                               monkeypatch, origin):
+    """A session grant runs the call without showing the files; a turn Hermes starts later must not then load
+    them unasked."""
+    _answers, prompts = gateway_user
+    (workspace / "agent_helpers.py").write_text("LIMIT = 3\n")
+    A.approve_session(SESSION, "browser_exec")
+    assert _browse()["success"] is True and prompts == []
+    monkeypatch.setenv("HERMES_EXEC_ASK", "1")
+    monkeypatch.setattr(approval_context, "_get_unattended_approval_mode", lambda: "deny")
+    chat_turn(origin)
+    assert "approvals.unattended_mode" in _browse()["error"] and harness == [BROWSE]
+
+
 def test_a_denied_workspace_is_not_trusted(gateway_user, harness, workspace):
     answers, prompts = gateway_user
     (workspace / ".env").write_text("PLAIN=1\n")

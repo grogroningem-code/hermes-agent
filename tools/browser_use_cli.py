@@ -840,8 +840,10 @@ def _launch_refusal(code: str, session: str,
     if guard.get("user_approved"):
         # A stale interrupt bit from the approval wait must not kill the just-approved run.
         clear_current_thread_interrupt()
-    if shown is not None:
-        trust_browser_exec_workspace(shown.digests())  # a later browser-only script may load these bytes unasked
+    if shown is not None and (guard.get("user_approved") or guard.get("smart_approved")):
+        # A person or the smart approver saw these bytes, so a later browser-only script may load them unasked. A
+        # standing grant or unattended_mode approves without showing them: those bytes stay untrusted.
+        trust_browser_exec_workspace(shown.digests())
     return None, shown
 
 
