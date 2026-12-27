@@ -31,7 +31,9 @@ export function firstPaintFillBudget(
 /**
  * Grow the opening paint until it covers the pane. Call after the list's restore effect, which reads this load's
  * target. Each step commits synchronously before paint, so the first frame the user sees already holds a full pane at
- * its final position. Later pages stay with the interruptible backfill.
+ * its final position. Later pages stay with the interruptible backfill. A pane at its bottom that `paneBudget` cannot
+ * cover (a tall window, short turns, a share split with other tabs) goes on up to `maxBudget`, and `setFillBudget`
+ * keeps that much mounted: a reader at the bottom of an uncovered pane has nothing to scroll.
  */
 export function useFirstPaintFill(
   /** The mounted rows' structure while older rows are held back in a visible pane; falsy when there is none to add. */
@@ -40,17 +42,21 @@ export function useFirstPaintFill(
     initialScrollHeight,
     loadSettledRef,
     loadTargetRef,
+    maxBudget,
     paneBudget,
     renderBudget,
     scrollRef,
+    setFillBudget,
     setRenderBudget
   }: {
     initialScrollHeight?: () => null | number
     loadSettledRef: RefObject<boolean>
     loadTargetRef: RefObject<ThreadScrollState>
+    maxBudget: number
     paneBudget: number
     renderBudget: number
     scrollRef: RefObject<HTMLElement | null>
+    setFillBudget: Dispatch<SetStateAction<number>>
     setRenderBudget: Dispatch<SetStateAction<number>>
   }
 ): void {
@@ -63,10 +69,27 @@ export function useFirstPaintFill(
 
     const paneHeight = el.closest('[data-slot="thread"]')?.clientHeight ?? el.clientHeight
     const scrollHeight = initialScrollHeight?.() ?? el.scrollHeight
-    const budget = firstPaintFillBudget({ paneHeight, scrollHeight }, loadTargetRef.current, renderBudget, paneBudget)
+    const target = loadTargetRef.current
+    const limit = target.kind === 'bottom' ? Math.max(paneBudget, maxBudget) : paneBudget
+    const budget = firstPaintFillBudget({ paneHeight, scrollHeight }, target, renderBudget, limit)
 
     if (budget !== null) {
       setRenderBudget(budget)
+
+      if (budget > paneBudget) {
+        setFillBudget(budget)
+      }
     }
-  }, [growable, initialScrollHeight, loadSettledRef, loadTargetRef, paneBudget, renderBudget, scrollRef, setRenderBudget])
+  }, [
+    growable,
+    initialScrollHeight,
+    loadSettledRef,
+    loadTargetRef,
+    maxBudget,
+    paneBudget,
+    renderBudget,
+    scrollRef,
+    setFillBudget,
+    setRenderBudget
+  ])
 }

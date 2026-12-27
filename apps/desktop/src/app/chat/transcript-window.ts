@@ -20,7 +20,7 @@ import { messageStoreWeight } from '@/lib/render-weight'
 /**
  * One window page, in render-weight units.
  *
- * Two DOM pages (the `RENDER_BUDGET` of 600 in `thread/list.tsx`). "Show
+ * Two DOM pages (`HISTORY_PAGE_BUDGET` in `thread/transcript-budget.ts`). "Show
  * earlier" spends the DOM budget first, so the user pages through the
  * already-materialized window once more before this asks the store for more
  * — and the reported crash shape (~231K tokens ≈ 2,260 units) is windowed

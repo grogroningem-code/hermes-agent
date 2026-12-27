@@ -25,6 +25,9 @@ const EMPTY: FindInPageState = { active: false, query: '', matchOrdinal: 0, matc
 
 export const $findInPage = atom<FindInPageState>({ ...EMPTY })
 
+/** Whether the open find bar searches the chat, not a file preview. */
+export const $findInChat = atom(false)
+
 /** Focus signal the scope resolver needs beyond DOM focus: the layout zone the
  *  user last clicked, so a click on a (non-focusable) preview read view still
  *  scopes ⌘F to that preview (#174650). */
@@ -48,6 +51,8 @@ function returnTargetFor(focused: Element | null, scope: HTMLElement | null): HT
 
   return scope?.matches(PREVIEW_SCOPE_SELECTOR) ? scope : null
 }
+
+const searchesChat = (scope: HTMLElement | null): boolean => Boolean(scope && !scope.matches(PREVIEW_SCOPE_SELECTOR))
 
 function publishResult(result: ScopedFindResult): void {
   const prev = $findInPage.get()
@@ -96,6 +101,7 @@ export function openFindBar(): void {
     if (moved) {
       // Scope and Escape target move together.
       returnFocusTo = returnTargetFor(focused, moved.root)
+      $findInChat.set(searchesChat(moved.root))
       next.matchCount = moved.result.count
       next.matchOrdinal = moved.result.activeOrdinal
     }
@@ -109,6 +115,7 @@ export function openFindBar(): void {
   const scope = captureFindScope(scopeHint(), scopeListener)
 
   returnFocusTo = returnTargetFor(focused, scope)
+  $findInChat.set(searchesChat(scope))
 }
 
 /** Return focus to where it was before the bar opened — but only when focus is
@@ -137,6 +144,7 @@ export function closeFindBar(): void {
   }
 
   $findInPage.set({ ...EMPTY })
+  $findInChat.set(false)
   // Strip highlights and the scope marker from the DOM we previously wrapped.
   releaseFindScope()
   restoreFocusAfterClose()

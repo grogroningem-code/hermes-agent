@@ -1,6 +1,4 @@
 import { ThreadPrimitive, useAuiEvent, useAuiState } from '@assistant-ui/react'
-import { useStore } from '@nanostores/react'
-import { atom } from 'nanostores'
 import {
   type ComponentProps,
   type CSSProperties,
@@ -23,7 +21,6 @@ import {
 } from 'use-stick-to-bottom'
 
 import { useComposerSurfaceId } from '@/app/chat/composer/scope'
-import { usePaneLifecycle, usePaneVisible } from '@/components/pane-shell/pane-visibility'
 import { type ImageFrames, ImageFramesContext } from '@/hooks/use-media-image'
 import { useI18n } from '@/i18n'
 import { isWebKitEngine } from '@/lib/platform'
@@ -59,6 +56,12 @@ import { readingAnchorTop } from './reading-anchor'
 import { responseMessageRole, ResponseMessages } from './response-group'
 import { transcriptIdentitySignature, TranscriptRowKeys, TranscriptRowKeysContext } from './row-keys'
 import { holdSessionSwitching } from './session-switching'
+import {
+  FIRST_PAINT_BUDGET,
+  HISTORY_PAGE_BUDGET,
+  RENDER_BUDGET,
+  useTranscriptBudget
+} from './transcript-budget'
 import { TranscriptOpening } from './transcript-opening'
 import { resolveShowEarlierAction, useTranscriptWindow } from './transcript-window'
 import { SettledTurnAuiGate } from './turn-aui-gate'
@@ -102,58 +105,18 @@ export type MessageGroup = { id: string; weight: number } & (
 // "Show earlier" prepends another page; whole turns stay intact so the sticky
 // human bubble never loses its turn. This is the long-session perf lever WITHOUT
 // a virtualizer — pure rendering, never touches scrollTop, so it can't fight
-// use-stick-to-bottom (the single scroll owner).
-//
-// 600 units ≈ 10-20 agentic turns on measured real sessions (a tool-heavy turn
-// prices at 30-90, a plain exchange at 5-10), and a whole session of ordinary
-// work now fits one page instead of paging three times to reach its start.
-// What the DOM can hold is bounded above by the store window regardless
-// (TRANSCRIPT_WINDOW_BUDGET), so this cannot admit more than one window's
-// content.
-const RENDER_BUDGET = 600
-// Every mounted transcript list registers here (see the mount effect). The
-// budget above is sized for ONE full-height pane; a grid split shows several
-// panes at once, each a fraction of the screen — yet each was still mounting
-// the full budget. Four visible panes meant 4x the mounted message fibers,
-// and every streaming flush pays selector re-runs and React commit traversal
-// over ALL of them — measured as the 4-zone collapse in the long-session
-// matrix (worst-second 8fps while 1-2 zones held 50+). Sharing the budget
-// keeps "screens of scrollback" constant instead of "turns per pane": a pane
-// gets its proportional share of the page (MIN_VISIBLE_GROUPS still floors the
-// turn count regardless of weight).
-// Panes that already backfilled keep their mounted content when the count
-// changes — the share only caps where NEW backfills stop.
-const $mountedTranscriptPanes = atom(0)
+// use-stick-to-bottom (the single scroll owner). The budgets live in transcript-budget.ts.
+
 // Never offer "Show earlier" over fewer turns than this, however heavy they
 // are. A weight-only cut on a session of enormous turns put the button two
 // turns from the bottom, where it reads as broken rather than as paging — the
 // user has not been given enough transcript to have gone looking for more. The
 // store window caps what the DOM can reach at all, so a floor here stays
 // bounded.
-const MIN_VISIBLE_GROUPS = 8
-// Synchronous remount commit. A parked tab mounts this many paint-units before
-// the first frame; applyTarget then forces layout of exactly those rows, and
-// that layout is the tab-switch frame. At 20 every one of 24 switches measured
-// 520–688ms. At 8 the max was 451ms and the longest task did not regress. At 4
-// the max was 365ms, but the following BACKFILL_STEP commit became the longest
-// task (974ms). 8 is also the smallest budget that still mounts two ordinary
-// turns (about 4 units each): the walk includes the newest turn even when it
-// alone outweighs the budget, so the first screen is never empty, and a second
-// light turn that lands in the same commit stays on screen.
-const FIRST_PAINT_BUDGET = 8
-// A hot-hidden transcript is retained for instant tab return, but keeping its
-// full scrollback mounted defeats the bounded pane cache. Preserve only the
-// live tail while hidden; revealing it resumes stepped backfill.
-export const HIDDEN_TRANSCRIPT_RENDER_BUDGET = 40
-// The trim is deferred this long: a flip back unmounts nothing, and the switch commit tears nothing down.
-export const HIDDEN_TRANSCRIPT_CLAMP_DELAY_MS = 2000
-
-export const transcriptPaneBudget = (mountedPanes: number, hidden: boolean): number =>
-  hidden ? HIDDEN_TRANSCRIPT_RENDER_BUDGET : Math.ceil(RENDER_BUDGET / Math.max(1, mountedPanes))
-
+const MIN_VISIBLE_GROUPS = 3
 // Units the backfill adds per committed step once the deferred first paint is
 // in (see the backfill effect). A 60-unit step produced ~10 visible prepend
-// frames after the first-paint retune (#83681). 290 fills a 600-unit page in
+// frames after the first-paint retune (#83681). 290 fills a HISTORY_PAGE_BUDGET page in
 // two interruptible commits — still well under the measured 780ms single-jump
 // freeze.
 const BACKFILL_STEP = 290
@@ -729,60 +692,6 @@ function useThreadEditHold(scrollRef: React.RefObject<HTMLElement | null>, stopS
   useEffect(() => () => endEditHold(), [endEditHold])
 }
 
-// Cut the budget during RENDER, not in the post-commit layout effect. An
-// effect-time cut is too late: React would first build the whole tree with
-// the full budget (up to 600 cost units of markdown + syntax highlighting),
-// commit it, and only then re-render at the small budget. The render-phase
-// state adjustment restarts this component immediately — before any child
-// renders — so the heavy commit never happens.
-//
-// Two triggers, because the transcript swap arrives differently per path:
-// a WARM switch publishes sessionKey + messages in one commit (the key
-// branch), while a COLD switch changes sessionKey with an empty transcript
-// and the prefetched messages land hundreds of ms later under the SAME key
-// (the empty→non-empty branch).
-function useTranscriptRenderBudget({
-  hasGroups,
-  paneBudget,
-  paneHidden,
-  sessionKey
-}: {
-  hasGroups: boolean
-  paneBudget: number
-  paneHidden: boolean
-  sessionKey: string | null | undefined
-}) {
-  const [renderBudget, setRenderBudget] = useState(FIRST_PAINT_BUDGET)
-  const [budgetSessionKey, setBudgetSessionKey] = useState(sessionKey)
-  const [hadGroups, setHadGroups] = useState(hasGroups)
-
-  if (budgetSessionKey !== sessionKey) {
-    setBudgetSessionKey(sessionKey)
-    setHadGroups(hasGroups)
-    setRenderBudget(FIRST_PAINT_BUDGET)
-  } else if (hadGroups !== hasGroups) {
-    setHadGroups(hasGroups)
-
-    if (hasGroups) {
-      setRenderBudget(FIRST_PAINT_BUDGET)
-    }
-  }
-
-  // One deferred trim per hide; a reveal cancels it. Nothing grows a hidden budget.
-  useEffect(() => {
-    if (!paneHidden) {
-      return
-    }
-
-    const trim = () => startTransition(() => setRenderBudget(budget => Math.min(budget, paneBudget)))
-    const timer = window.setTimeout(trim, HIDDEN_TRANSCRIPT_CLAMP_DELAY_MS)
-
-    return () => window.clearTimeout(timer)
-  }, [paneBudget, paneHidden])
-
-  return [renderBudget, setRenderBudget] as const
-}
-
 // Bind persistence to this transcript, not whichever Bot most recently
 // changed the global profile. Visibility changes do not transfer ownership.
 function useThreadScrollStorageKey(sessionKey: string | null | undefined, scrollProfile: string | undefined): string {
@@ -923,23 +832,6 @@ function isScrollbackReleaseBusy(
   )
 }
 
-function useTranscriptPaneBudget() {
-  useEffect(() => {
-    $mountedTranscriptPanes.set($mountedTranscriptPanes.get() + 1)
-
-    return () => $mountedTranscriptPanes.set($mountedTranscriptPanes.get() - 1)
-  }, [])
-
-  const mountedPanes = useStore($mountedTranscriptPanes)
-  const paneLifecycle = usePaneLifecycle()
-  const paneVisible = usePaneVisible()
-  // Hidden panes retain only a live-tail budget. Visible panes share the normal
-  // screen budget; a reveal backfills older rows in bounded transition steps.
-  const paneHidden = paneLifecycle === 'hot-hidden'
-
-  return { paneBudget: transcriptPaneBudget(mountedPanes, paneHidden), paneHidden, paneVisible }
-}
-
 const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
   clampToComposer,
   components,
@@ -986,11 +878,10 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
   )
   const { contentRef, scrollRef, stopScroll } = stick
 
-  const { paneBudget, paneHidden, paneVisible } = useTranscriptPaneBudget()
-
   const hasGroups = groups.length > 0
 
-  const [renderBudget, setRenderBudget] = useTranscriptRenderBudget({ hasGroups, paneBudget, paneHidden, sessionKey })
+  const { keepUnfilledPage, paneBudget, paneHidden, paneVisible, renderBudget, setFillBudget, setRenderBudget } =
+    useTranscriptBudget({ hasGroups, scrollRef, sessionKey })
 
   const {
     baselineKeys: prependBaselineKeys,
@@ -1084,7 +975,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
 
   // The turn floor and the newest-turn exemption apply to a real page only.
   // During the first-paint budget the point is a small synchronous commit;
-  // forcing 8 turns into it — or a whole extra turn behind an unbudgeted
+  // forcing MIN_VISIBLE_GROUPS turns into it — or a whole extra turn behind an unbudgeted
   // newest one — would put back exactly the freeze FIRST_PAINT_BUDGET exists
   // to avoid, and the rAF backfill a frame later fills them in anyway.
   //
@@ -1684,7 +1575,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
     stopScroll
   ])
 
-  useFirstPaintFill(paneVisible && hiddenCount > 0 && structuralSignature, { initialScrollHeight: restoreCommit.readAppliedScrollHeight, loadSettledRef, loadTargetRef, paneBudget, renderBudget, scrollRef, setRenderBudget })
+  useFirstPaintFill(paneVisible && hiddenCount > 0 && structuralSignature, { initialScrollHeight: restoreCommit.readAppliedScrollHeight, loadSettledRef, loadTargetRef, maxBudget: HISTORY_PAGE_BUDGET, paneBudget, renderBudget, scrollRef, setFillBudget, setRenderBudget })
   useThreadLoadingMask(scrollRef, paneVisible, sessionLoading)
   useRunningRestore(isRunning, hasGroups, sessionKey, restoringReply, cancelRestoreRef)
 
@@ -1715,7 +1606,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
         captured = true
         windowCommitRef.current = structuralSignature
         anchorBeforePrepend()
-        setRenderBudget(budget => growBudget(budget, paneBudget))
+        setRenderBudget(budget => growBudget(budget, HISTORY_PAGE_BUDGET))
       })
 
       if (windowRequestRef.current === request) {
@@ -1742,7 +1633,6 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
     anchorBeforePrepend,
     expandWindow,
     growBudget,
-    paneBudget,
     paneVisible,
     releaseParkedRestore,
     setRenderBudget,
@@ -1764,10 +1654,11 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
     if (action === 'window') {
       void growWindow()
     } else {
+      keepUnfilledPage(growBudget)
       anchorBeforePrepend()
-      setRenderBudget(budget => growBudget(budget, paneBudget))
+      setRenderBudget(budget => growBudget(budget, HISTORY_PAGE_BUDGET))
     }
-  }, [anchorBeforePrepend, growBudget, growWindow, hiddenCount, olderAvailable, paneBudget, setRenderBudget])
+  }, [anchorBeforePrepend, growBudget, growWindow, hiddenCount, keepUnfilledPage, olderAvailable, setRenderBudget])
 
   const { showNewer } = useTranscriptEdgePaging({
     scrollRef,
@@ -1880,7 +1771,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
       void growWindow()
     } else {
       autoGrowPagesRef.current += 1
-      startTransition(() => setRenderBudget(budget => growBudget(budget, paneBudget)))
+      startTransition(() => setRenderBudget(budget => growBudget(budget, HISTORY_PAGE_BUDGET)))
     }
   }, [
     restoreGrowTick,

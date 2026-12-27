@@ -40,7 +40,7 @@ describe('useNewerPagePin', () => {
   })
 
   it('grows a Show earlier page past mounted weight on live chats when MIN_VISIBLE_GROUPS outweighs renderBudget (HADESK-883)', () => {
-    // 12 heavy turns of 400 weight each: MIN_VISIBLE_GROUPS=8 leaves budgetCut=4 (4 hidden, 7 budgeted mounted = 2800).
+    // 12 heavy turns of 400 weight each: a floor of 8 turns leaves budgetCut=4 (4 hidden, 7 budgeted mounted = 2800).
     const groups = Array.from({ length: 12 }, () => ({ weight: 400 }))
     const groupKeys = groups.map((_, index) => `g${index}`)
     const { result } = renderHook(() =>

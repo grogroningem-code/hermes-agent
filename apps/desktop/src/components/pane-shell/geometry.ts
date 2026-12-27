@@ -469,7 +469,12 @@ export function publishWorkspaceGeometry(): () => void {
     publishingEdges = enabled
 
     if (enabled) {
-      ro = ro ?? new ResizeObserver(measureEdges)
+      // A forced layout and a :root write per drag frame; the drag's end measures once.
+      ro = ro ?? new ResizeObserver(() => {
+        if (!sashDragging()) {
+          measureEdges()
+        }
+      })
       measureEdges()
     } else {
       ro?.disconnect()

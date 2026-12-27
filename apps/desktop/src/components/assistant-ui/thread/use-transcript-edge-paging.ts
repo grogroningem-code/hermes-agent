@@ -246,7 +246,8 @@ export function useTranscriptEdgePaging({
           direction < 0 &&
           shouldAutoShowEarlier({
             action: resolveShowEarlierAction(hiddenCount, olderAvailable),
-            isAtBottom: atLiveBottom,
+            // Rows that do not fill the pane have no other place to scroll to: up still means older.
+            isAtBottom: atLiveBottom && el.scrollHeight > el.clientHeight,
             loadSettled: loadSettledRef.current,
             restorePending: restoreFromBottomRef.current != null,
             scrollTop: el.scrollTop,
@@ -343,7 +344,7 @@ export function useTranscriptEdgePaging({
       if (
         shouldAutoShowEarlier({
           action: resolveShowEarlierAction(hiddenCount, olderAvailable),
-          isAtBottom: atLiveBottom,
+          isAtBottom: atLiveBottom && el.scrollHeight > el.clientHeight,
           loadSettled: loadSettledRef.current,
           restorePending: restoreFromBottomRef.current != null,
           scrollTop: el.scrollTop,

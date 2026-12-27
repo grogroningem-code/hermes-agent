@@ -39,7 +39,7 @@ async function settle(ticks = 20) {
   })
 }
 
-// Heavy enough that the transcript outgrows RENDER_BUDGET (600 units) and the
+// Heavy enough that the transcript outgrows RENDER_BUDGET and the
 // list hides older turns behind "Show earlier" — the shape of a branched
 // session that inherits a long parent history.
 const heavyText = 'x'.repeat(5000)

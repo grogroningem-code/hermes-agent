@@ -1673,7 +1673,8 @@ describe('list session-scroll restore', () => {
       await settleScroll(3)
 
       expect(requestedAnimation(scrollToBottomCalls.at(-1))).toBe('instant')
-      expect(vp.scrollTop).toBe(SCROLL_H + 300 - CLIENT_H)
+      // use-stick-to-bottom aims one pixel short of the end.
+      expect([0, 1]).toContain(SCROLL_H + 300 - CLIENT_H - vp.scrollTop)
     })
 
     it('keeps the run-start snap instant when already near the bottom', async () => {

@@ -7,7 +7,6 @@ import {
   buildGroups,
   firstVisibleGroupIndex,
   hasTranscriptTextSelection,
-  HIDDEN_TRANSCRIPT_RENDER_BUDGET,
   LIVE_TAIL_MIN_GROUPS,
   LIVE_TAIL_PARTS,
   liveTailStart,
@@ -17,10 +16,10 @@ import {
   RUN_START_SNAP_THRESHOLD_PX,
   shouldRePinOnTranscriptReload,
   shouldSnapOnRunStart,
-  subscribeToThreadForeground,
-  transcriptPaneBudget
+  subscribeToThreadForeground
 } from './list'
 import { shouldAnchorBeforePrepend } from './prepend-anchor'
+import { HIDDEN_TRANSCRIPT_RENDER_BUDGET, transcriptPaneBudget } from './transcript-budget'
 
 afterEach(() => {
   vi.restoreAllMocks()

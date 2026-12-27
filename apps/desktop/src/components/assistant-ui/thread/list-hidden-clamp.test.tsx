@@ -7,7 +7,8 @@ import { PaneLifecycleContext, PaneVisibleContext } from '@/components/pane-shel
 
 import { stubThreadEnvironment, stubThreadViewportSize, ThreadRuntime } from '../test-utils'
 
-import { HIDDEN_TRANSCRIPT_CLAMP_DELAY_MS, ThreadMessageList } from './list'
+import { ThreadMessageList } from './list'
+import { HIDDEN_TRANSCRIPT_CLAMP_DELAY_MS } from './transcript-budget'
 
 stubThreadEnvironment()
 stubThreadViewportSize()
@@ -65,7 +66,8 @@ async function mountBackfilled() {
 
   const view = render(pane(true))
 
-  await waitFor(() => expect(mounts - unmounts).toBe(TURNS * 2))
+  // The opening page: the eleven newest of the thirty turns.
+  await waitFor(() => expect(mounts - unmounts).toBe(22))
 
   return view
 }
@@ -110,7 +112,7 @@ describe('hot-hidden transcript clamp', () => {
       await vi.advanceTimersByTimeAsync(HIDDEN_TRANSCRIPT_CLAMP_DELAY_MS)
     })
 
-    expect(unmounts).toBeGreaterThan(TURNS)
+    expect(unmounts).toBeGreaterThan(0)
     expect(mounts - unmounts).toBeGreaterThan(0)
   })
 })
