@@ -1,4 +1,5 @@
 import type { PreviewSigninsResult } from '@/global'
+import { readKey, writeKey } from '@/lib/storage'
 
 /** The (connection, profile) a config record was read from: the same scope its toggle writes. */
 export interface PreviewSigninsScope {
@@ -9,6 +10,11 @@ export interface PreviewSigninsScope {
 // Last `enabled` synced per scope, shared by the boot hook and the explicit Settings actions, so a toggle
 // the panel already synced is not imported a second time when the cache update reaches the hook.
 const lastSynced = new Map<string, boolean>()
+
+/** Automatic imports that may fail in a row per scope. Each one starts a Hermes process and fails as long as the
+ *  user's browser is open, so after this many only an explicit Settings toggle tries again. */
+const MAX_AUTO_FAILURES = 5
+const failuresKey = (key: string) => `hermes.desktop.previewSigninsFailures.${key}`
 
 export const previewSigninsScopeKey = (scope: PreviewSigninsScope | undefined) =>
   `${(scope?.connectionId ?? '').trim()}::${(scope?.profile ?? '').trim() || 'default'}`
@@ -40,8 +46,10 @@ export async function syncPreviewSignins(
   } finally {
     if (done) {
       lastSynced.set(key, enabled)
+      writeKey(failuresKey(key), null)
     } else {
       lastSynced.delete(key)
+      writeKey(failuresKey(key), String((Number(readKey(failuresKey(key))) || 0) + 1))
     }
   }
 }
@@ -65,9 +73,16 @@ export function claimPreviewSigninsSync(enabled: boolean, scope: PreviewSigninsS
   }
 }
 
-/** Sync only when `enabled` differs from what this window last synced for `scope` (boot, external edits). */
+/** Sync only when `enabled` differs from what this window last synced for `scope` (boot, external edits).
+ *  An import that keeps failing is given up; a clear is always tried, so revoked sign-ins never stay. */
 export function syncPreviewSigninsIfChanged(enabled: boolean, scope: PreviewSigninsScope | undefined) {
-  if (lastSynced.get(previewSigninsScopeKey(scope)) === enabled) {
+  const key = previewSigninsScopeKey(scope)
+
+  if (lastSynced.get(key) === enabled) {
+    return null
+  }
+
+  if (enabled && Number(readKey(failuresKey(key))) >= MAX_AUTO_FAILURES) {
     return null
   }
 

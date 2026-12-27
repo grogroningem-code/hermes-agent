@@ -27,6 +27,7 @@ const ok = (status: PreviewSigninsResult['status']): PreviewSigninsResult => ({
 })
 
 beforeEach(() => {
+  window.localStorage.clear()
   setBridge(null)
 })
 
@@ -55,6 +56,30 @@ describe('syncPreviewSignins lastSynced (P2-8 renderer)', () => {
     expect(retry).not.toBeNull()
     await retry
     expect(bridge).toHaveBeenCalledTimes(2)
+  })
+
+  it('gives up automatic imports after 5 failures, across restarts, until a toggle succeeds', async () => {
+    const bridge = vi.fn<(r: unknown) => Promise<PreviewSigninsResult>>().mockResolvedValue(ok('error'))
+    setBridge(bridge)
+
+    const scope = { connectionId: null, profile: 'work' }
+
+    for (let i = 0; i < 7; i += 1) {
+      await (await load()).syncPreviewSigninsIfChanged(true, scope)
+    }
+
+    expect(bridge).toHaveBeenCalledTimes(5)
+
+    const mod = await load()
+    await mod.syncPreviewSigninsIfChanged(true, { connectionId: null, profile: 'other' })
+    expect(bridge).toHaveBeenCalledTimes(6)
+    await mod.syncPreviewSigninsIfChanged(false, scope)
+    expect(bridge).toHaveBeenCalledTimes(7)
+
+    bridge.mockResolvedValue(ok('imported'))
+    await mod.syncPreviewSignins(true, scope)
+    await (await load()).syncPreviewSigninsIfChanged(true, scope)
+    expect(bridge).toHaveBeenCalledTimes(9)
   })
 
   it('marks the scope synced after a successful reply, so if-changed is a no-op', async () => {
